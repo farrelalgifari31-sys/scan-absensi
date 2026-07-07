@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan Absensi Siswa</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', Roboto, sans-serif;
+    background: #111;
+    color: #fff;
+  }
+  #setupBox {
+    padding: 20px;
+    background: #1f2937;
+  }
+  #setupBox input {
+    width: 100%;
+    padding: 12px;
+    border-radius: 10px;
+    border: none;
+    font-size: 14px;
+    margin-bottom: 10px;
+  }
+  #setupBox button {
+    width: 100%;
+    padding: 14px;
+    border: none;
+    border-radius: 10px;
+    background: #4361ee;
+    color: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  #setupMsg { font-size: 12px; color: #fca5a5; min-height: 16px; margin-top: 6px; }
+
+  #hdr { padding: 14px; background: #1f2937; font-size: 15px; font-weight: 600; text-align: center; }
+  #reader { width: 100%; min-height: 300px; background: #000; position: relative; }
+  #reader video { width: 100% !important; height: auto !important; object-fit: cover; }
+  #status { text-align: center; color: #d1d5db; font-size: 14px; padding: 12px; }
+  #status.err { color: #fff; background: #b91c1c; margin: 0 12px; border-radius: 8px; font-weight: 600; padding: 10px; }
+  select { width: 90%; margin: 0 5% 12px; padding: 8px; border-radius: 8px; border: none; font-size: 13px; display: block; }
+  #counterBar { padding: 10px 14px; text-align: center; font-size: 13px; color: #d1d5db; }
+  #counterBar strong { color: #fff; font-size: 18px; }
+  #toast {
+    display: none;
+    position: absolute;
+    top: 8px; left: 8px; right: 8px;
+    text-align: center;
+    z-index: 20;
+  }
+  #toast span {
+    padding: 10px 16px;
+    border-radius: 20px;
+    font-size: 14px;
+    font-weight: 600;
+    display: inline-block;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+  }
+  #toast.ok span { background: #16a34a; color: #fff; }
+  #toast.err span { background: #dc2626; color: #fff; }
+  #btnGantiGuru {
+    margin: 10px 14px 20px;
+    width: calc(100% - 28px);
+    padding: 12px;
+    border: 1px solid #4b5563;
+    border-radius: 10px;
+    background: transparent;
+    color: #9ca3af;
+    font-size: 13px;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+
+  <!-- SETUP AWAL: masukkan URL Web App + Token sesi guru -->
+  <div id="setupBox">
+    <div id="hdr" style="background:transparent; padding:0 0 12px;">📷 Scan Absensi Siswa</div>
+    <label style="font-size:12px; color:#9ca3af;">URL Web App (link /exec dari Sistem Absensi)</label>
+    <input type="text" id="inpWebAppUrl" placeholder="https://script.google.com/macros/s/xxx/exec">
+    <label style="font-size:12px; color:#9ca3af;">Token Sesi Guru</label>
+    <input type="text" id="inpToken" placeholder="Tempel token dari menu Absensi Scan">
+    <button onclick="mulaiScan()">Mulai Scan</button>
+    <p id="setupMsg"></p>
+  </div>
+
+  <!-- LAYAR SCANNER -->
+  <div id="scanScreen" style="display:none;">
+    <div id="hdr">📷 Arahkan kamera ke QR Code siswa</div>
+    <div id="reader"><div id="toast"><span id="toastText"></span></div></div>
+    <p id="status">Membuka kamera...</p>
+    <select id="camSelect" onchange="switchCam()"></select>
+    <div id="counterBar">Siswa discan: <strong id="counterNum">0</strong></div>
+    <button id="btnGantiGuru" onclick="gantiGuru()">Ganti akun / URL</button>
+  </div>
+
+<script>
+  let scanner;
+  let lastAcceptedAt = 0;
+  let scanCount = 0;
+  let WEBAPP_URL = '';
+  let TOKEN_GURU = '';
+
+  // Simpan pengaturan terakhir di memori browser ini saja (bukan localStorage
+  // permanen lintas device, cukup supaya tidak perlu ketik ulang tiap buka).
+  window.addEventListener('DOMContentLoaded', function () {
+    const savedUrl = sessionStorage.getItem('webAppUrl');
+    const savedToken = sessionStorage.getItem('tokenGuru');
+    if (savedUrl) document.getElementById('inpWebAppUrl').value = savedUrl;
+    if (savedToken) document.getElementById('inpToken').value = savedToken;
+  });
+
+  function mulaiScan() {
+    const url = document.getElementById('inpWebAppUrl').value.trim();
+    const token = document.getElementById('inpToken').value.trim();
+    const msgEl = document.getElementById('setupMsg');
+
+    if (!url || !token) {
+      msgEl.textContent = 'URL Web App dan Token wajib diisi.';
+      return;
+    }
+    if (!url.includes('/exec')) {
+      msgEl.textContent = 'URL sepertinya tidak valid (harus berakhiran /exec).';
+      return;
+    }
+
+    WEBAPP_URL = url;
+    TOKEN_GURU = token;
+    sessionStorage.setItem('webAppUrl', url);
+    sessionStorage.setItem('tokenGuru', token);
+
+    document.getElementById('setupBox').style.display = 'none';
+    document.getElementById('scanScreen').style.display = 'block';
+    initScanner();
+  }
+
+  function gantiGuru() {
+    if (scanner && scanner.isScanning) {
+      scanner.stop().catch(function () {});
+    }
+    document.getElementById('scanScreen').style.display = 'none';
+    document.getElementById('setupBox').style.display = 'block';
+    document.getElementById('setupMsg').textContent = '';
+  }
+
+  function setStatus(text, isErr) {
+    const el = document.getElementById('status');
+    el.textContent = text;
+    el.classList.toggle('err', !!isErr);
+  }
+
+  function showToast(text, ok) {
+    const toast = document.getElementById('toast');
+    document.getElementById('toastText').textContent = text;
+    toast.className = ok ? 'ok' : 'err';
+    toast.style.display = 'block';
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(function () { toast.style.display = 'none'; }, 1600);
+  }
+
+  async function initScanner() {
+    try {
+      const cameras = await Html5Qrcode.getCameras();
+      const sel = document.getElementById('camSelect');
+      sel.innerHTML = '';
+      cameras.forEach(function (cam, idx) {
+        const opt = document.createElement('option');
+        opt.value = cam.id;
+        opt.textContent = cam.label || ('Kamera ' + (idx + 1));
+        sel.appendChild(opt);
+      });
+      sel.style.display = cameras.length > 1 ? 'block' : 'none';
+
+      let preferred = cameras[0] ? cameras[0].id : null;
+      const belakang = cameras.find(function (c) { return /back|belakang|rear|environment/i.test(c.label); });
+      if (belakang) { preferred = belakang.id; sel.value = belakang.id; }
+      if (!preferred) throw new Error('Tidak ada kamera terdeteksi di perangkat ini');
+
+      scanner = new Html5Qrcode('reader', {
+        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        verbose: false
+      });
+      await startCam(preferred);
+    } catch (err) {
+      const kode = (err && err.name) ? err.name : '';
+      let pesan = 'Tidak bisa mengakses kamera. Pastikan izin kamera diizinkan.';
+      if (kode === 'NotAllowedError') pesan = 'Izin kamera ditolak. Izinkan akses Kamera di pengaturan browser, lalu buka ulang halaman ini.';
+      else if (kode === 'NotFoundError' || kode === 'OverconstrainedError') pesan = 'Kamera tidak ditemukan di perangkat ini.';
+      else if (kode === 'NotReadableError') pesan = 'Kamera sedang dipakai aplikasi lain. Tutup aplikasi lain lalu coba lagi.';
+      setStatus(pesan + (kode ? ' (' + kode + ')' : ''), true);
+    }
+  }
+
+  async function startCam(camId) {
+    await scanner.start(
+      camId,
+      { fps: 10, qrbox: 260 },
+      function (decodedText) {
+        const now = Date.now();
+        if (now - lastAcceptedAt < 1500) return; // cegah baca dobel QR yang sama
+        lastAcceptedAt = now;
+        kirimHasilScan(decodedText);
+      },
+      function () {}
+    );
+    setStatus('Arahkan QR ke dalam kotak...', false);
+  }
+
+  async function switchCam() {
+    const newId = document.getElementById('camSelect').value;
+    try { if (scanner.isScanning) await scanner.stop(); } catch (e) {}
+    await startCam(newId);
+  }
+
+  function kirimHasilScan(qrDataRaw) {
+    setStatus('Memproses...', false);
+    fetch(WEBAPP_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // hindari CORS preflight
+      body: JSON.stringify({ qrData: qrDataRaw, token: TOKEN_GURU })
+    })
+      .then(function (res) { return res.json(); })
+      .then(function (result) {
+        scanCount++;
+        document.getElementById('counterNum').textContent = scanCount;
+        if (result.success) {
+          showToast('✅ ' + result.nama + ' — ' + result.status, true);
+          setStatus('Berhasil! Arahkan siswa berikutnya...', false);
+        } else {
+          showToast('⚠️ ' + result.message, false);
+          setStatus(result.message, false);
+        }
+      })
+      .catch(function (err) {
+        showToast('⚠️ Gagal kirim ke server: ' + err.message, false);
+        setStatus('Gagal kirim ke server. Cek koneksi internet lalu coba scan lagi.', true);
+      });
+  }
+</script>
+</body>
+</html>
